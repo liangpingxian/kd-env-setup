@@ -45,7 +45,7 @@ kd env list
 - `username`
 
 其中 `data center` 不在这批自由文本里。
-正确流程是先创建环境，再进入 `kd env auth openapi`，由脚手架读取该环境的数据中心列表，然后让用户选择。
+正确流程是：先由 `setup-env.mjs` 脚本在认证前探测数据中心列表（无需先 createEnv），根据数量决定自动选用还是要求调用方通过 `--datacenter <accountId>` 指定。
 
 ## 推荐交互方式
 
@@ -59,7 +59,7 @@ kd env list
 4. client secret:
 5. username:
 
-说明：data center 不需要先手填，后续由脚手架读取候选项供选择。
+说明：data center 不需要先手填，后续由脚手架读取候选项处理（单个自动选，多个会打印候选列表供你选择后重跑）。
 ```
 
 原因：
@@ -68,29 +68,46 @@ kd env list
 - `data center` 属于从目标环境读取出的候选项，更适合做选择而不是自由填写
 - 即使某些运行环境支持结构化选择，也不适合承载一整套敏感凭据填写
 
-## 收到字段后的命令顺序
+## 收到字段后的调用方式
 
-1. 创建环境：
-
-```bash
-kd env create <env-name> --url <url>
-```
-
-2. 认证环境：
+**所有情况都通过 `setup-env.mjs` 一次性完成，无需手动 `kd env create` + `kd env auth openapi` 两步交互：**
 
 ```bash
-kd env auth openapi -e <env-name>
+# 基本情况（预期单数据中心，或已知要用的 accountId）：
+node $SKILL_DIR/setup-env.mjs \
+  --envName <env-name> \
+  --envUrl <url> \
+  --clientId <client-id> \
+  --clientSecret <client-secret> \
+  --username <username>
+
+# 多数据中心时（首次调用会以退出码 2 打印候选列表，按提示补 --datacenter 重跑）：
+node $SKILL_DIR/setup-env.mjs \
+  --envName <env-name> \
+  --envUrl <url> \
+  --clientId <client-id> \
+  --clientSecret <client-secret> \
+  --username <username> \
+  --datacenter <accountId>
 ```
 
-此时应让用户从脚手架提供的数据中心列表中选择，而不是要求用户手动输入数据中心编码。
+脚本内部按以下顺序执行：探测数据中心 → 决策 → 创建环境（如不存在） → 认证 → 校验 `~/.kd/config.json` 落库。失败则以非 0 退出码提示。
 
-3. 必要时设置默认环境：
+### 多数据中心的 AI 承接策略
+
+脚本以退出码 `2` 返回时：
+
+- stderr 含候选列表，格式 `accountName <TAB> (accountId=xxx)`
+- AI 应把候选列表以选项方式呈现给用户（展示字段用 `accountName`）
+- 用户选定后，以 `--datacenter <accountId>` 重跑脚本
+
+### 必要时设置默认环境
 
 ```bash
 kd env set target-env <env-name>
 ```
 
-4. 复核环境状态：
+### 复核环境状态
 
 ```bash
 kd env info
@@ -98,7 +115,8 @@ kd env info
 
 ## 注意事项
 
-- 在受限环境里，`kd env create` 可能显示成功但没有真正写入，必须复核
+- 在受限环境里，`kd env create` 可能显示成功但没有真正写入，必须复核（`setup-env.mjs` 在流程末尾会读取 `~/.kd/config.json` 验证 `client_id / access_token / username` 是否确已落库）
 - 若用户没有给全字段，就不要继续执行认证
 - 不要把旧项目里保存过的 `client id` / `client secret` 当成新环境默认值
 - 不要把 `data center` 当成自由文本字段预先索要
+- 新版脚本通过 `kd env auth openapi` 原生参数完成认证，**不再依赖 `expect` 命令**，macOS / Linux / Windows 均可直接运行

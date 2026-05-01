@@ -1,7 +1,7 @@
 ---
 name: "kd-env-setup"
 description: "苍穹环境连接配置与 OpenAPI 认证。仅当用户明确要求初始化/配置/创建苍穹环境连接、绑定环境、环境认证时触发。不由其他技能自动调用。"
-version: "1.0.0"
+version: "1.1.0"
 ---
 
 # 金蝶苍穹开发环境配置
@@ -31,31 +31,50 @@ SKILL_DIR=$(dirname "$(find ~/.kcode ~/.qoder ~/.cursor ~/.config -path '*/kd-en
 
 ### setup-env.mjs 用法
 
-一键完成环境创建和 OpenAPI 认证。脚本会自动检测环境是否已存在，根据情况决定是否需要创建环境。
+一键完成环境创建和 OpenAPI 认证。脚本会自动检测环境是否已存在，并在**创建环境之前**先探测可用数据中心列表，根据数据中心数量决定是自动选用还是要求调用方指定。
 
 | 参数 | 说明 | 是否必填 |
 |------|------|----------|
 | `--envName` | 环境名称 | 始终必填 |
-| `--envUrl` | 环境 URL | 环境不存在时必填，已存在时可省略 |
+| `--envUrl` | 环境 URL | 环境不存在时必填，已存在时可省略（脚本会从 `~/.kd/config.json` 读取） |
 | `--clientId` | Client ID | 始终必填 |
 | `--clientSecret` | Client Secret | 始终必填 |
 | `--username` | 用户名 | 始终必填 |
+| `--datacenter` | 数据中心的 `accountId` | 仅在多数据中心时必填（首次调用会以退出码 2 打印候选列表） |
 
 ```bash
 # 环境不存在时（需要创建）：
 node $SKILL_DIR/setup-env.mjs --envName <环境名> --envUrl <URL> --clientId <ID> --clientSecret <Secret> --username <用户名>
 
-# 环境已存在时（仅认证）：
+# 环境已存在时（仅认证，脚本自动从 ~/.kd/config.json 读取 url）：
 node $SKILL_DIR/setup-env.mjs --envName <环境名> --clientId <ID> --clientSecret <Secret> --username <用户名>
+
+# 多数据中心时（首次调用会以退出码 2 打印候选列表，按提示补 --datacenter 重跑）：
+node $SKILL_DIR/setup-env.mjs --envName <环境名> --envUrl <URL> --clientId <ID> --clientSecret <Secret> --username <用户名> --datacenter <accountId>
 ```
 
-脚本执行流程：
+**脚本执行流程（零交互，跨平台）：**
 
-- 脚本启动后会自动检查环境是否已存在（通过 `kd env list`）
-- 环境已存在时跳过创建，直接执行认证
-- 环境不存在时执行完整流程：创建环境 → 认证
-- 数据中心选择会自动选第一个（若数据中心不正确，需用户手动执行 `kd env auth openapi -e <name>` 重新认证）
-- 执行完毕后自动验证环境配置状态
+1. 参数校验
+2. 确定 `envUrl`（优先 `--envUrl`，环境已存在时可从 `~/.kd/config.json` 读取）
+3. 先无副作用地调用 `<envUrl>/auth/getAllDatacenters.do` 探测数据中心列表（失败不会污染本地配置）
+4. 根据数据中心数量决定：
+   - **1 个** → 自动选用，继续
+   - **多个 + 传了 `--datacenter`** → 校验 `accountId` 存在则使用
+   - **多个 + 未传 `--datacenter`** → 打印候选列表 + **退出码 2**，要求调用方补 `--datacenter <accountId>` 重跑（此时本地还没 createEnv，不会残留孤儿环境）
+5. 数据中心确认后才 createEnv（若不存在）
+6. 以 `kd env auth openapi -e <env> --datacenter <id> --client-id <cid> --client-secret <secret> --username <user>` 原生参数完成认证（零 TTY 依赖，跨平台）
+7. 从 `~/.kd/config.json` 验证 `client_id / access_token / username` 确已落库
+
+**退出码约定：**
+
+- `0`：成功
+- `1`：参数错误 / 认证失败 / 其他错误
+- `2`：多数据中心且未指定 `--datacenter`，stderr 含候选列表，格式为 `accountName<TAB>(accountId=xxx)`
+
+**AI 处理策略：**
+
+调用脚本遇到退出码 `2` 时，从 stderr 提取候选列表并以选项方式呈现给用户（展示字段用 `accountName`），用户选定后以 `--datacenter <accountId>` 重跑脚本。
 
 ## 工作流
 
@@ -107,9 +126,11 @@ AI **必须**先向用户收集以下认证信息，用户未提供时应**停�
 **条件必填：**
 - 环境 URL（envUrl）：环境不存在时必填，环境已存在时可省略
 
-> 若环境已存在（如通过 `kd env create` 创建过），只需提供认证参数（clientId、clientSecret、username），脚本会自动跳过环境创建直接认证。
+> 若环境已存在（如通过 `kd env create` 创建过），只需提供认证参数（clientId、clientSecret、username），脚本会自动从 `~/.kd/config.json` 读取 url，并跳过创建步骤直接进入数据中心探测 + 认证。
 
 收集完毕后执行脚本（见「setup-env.mjs 用法」章节）。
+
+若脚本以退出码 `2` 返回，说明目标环境有多个数据中心且未指定：AI 应把 stderr 中的候选列表以选项方式呈现给用户（展示字段用 `accountName`），用户选定后以 `--datacenter <accountId>` 重跑脚本。
 
 ### 3. 环境信息收集
 
@@ -126,10 +147,10 @@ AI **必须**先向用户收集以下认证信息，用户未提供时应**停�
 
 其中 `data center` 不属于预先手填字段，而属于"读取后选择"的字段：
 
-- 先有环境 URL
-- 再通过 setup-env.mjs 脚本自动完成认证
-- 脚本会自动读取该环境可用的数据中心列表
-- 数据中心由 setup-env.mjs 脚本自动选择第一个；若自动选择的数据中心不正确，告知用户手动执行 `kd env auth openapi -e <环境名>` 重新认证并选择正确的数据中心
+- 先有环境 URL（或从已存在的环境配置里读出）
+- setup-env.mjs 在认证前会调用 `<envUrl>/auth/getAllDatacenters.do` 读取可用数据中心列表
+- **单个数据中心**：脚本自动选用该 `accountId`，无需用户介入
+- **多个数据中心**：脚本以**退出码 2** 终止并打印候选列表（`accountName <TAB> accountId=...`），AI 应将候选列表作为选项让用户选择（展示字段用 `accountName`，入参字段用 `accountId`），选定后以 `--datacenter <accountId>` 重跑脚本
 
 收集规则：
 
@@ -141,8 +162,8 @@ AI **必须**先向用户收集以下认证信息，用户未提供时应**停�
 交互方式规则：
 
 - 不要假设当前一定支持弹窗或表单式输入
-- 在当前常规模式下，先让用户回填手工字段，数据中心由 setup-env.mjs 脚本自动选择
-- 若运行环境明确支持结构化选择工具，可以在读到数据中心列表后把候选项展示给用户选择
+- 在当前常规模式下，先让用户回填手工字段；数据中心由 setup-env.mjs 处理（单个自动选；多个走退出码 2 再由 AI 承接交互）
+- 若运行环境明确支持结构化选择工具，可以在脚本返回退出码 2 后把候选列表以选项形式展示给用户
 - 即便如此，Client Secret 这类自由文本仍应让用户手填
 
 推荐向用户索要环境信息的格式（环境不存在时）：
@@ -157,7 +178,7 @@ AI **必须**先向用户收集以下认证信息，用户未提供时应**停�
 
 说明：
 - 若环境已存在，只需填写 1、3、4、5，脚本会自动跳过创建直接认证
-- data center 不需要先手填，后续会由脚手架读取候选项供选择
+- data center 不需要先手填，后续会由脚手架读取候选项供选择（单个自动选，多个会打印候选列表供你选择后重跑）
 ```
 
 补充：环境配置保存在 `~/.kd` 而非项目目录；创建后必须用 `kd env list` 复核是否持久化成功；环境认证在 URL 不可达时会直接失败。
@@ -167,7 +188,7 @@ AI **必须**先向用户收集以下认证信息，用户未提供时应**停�
 - `kd env list`：查看所有环境
 - `kd env info`：查看默认环境详情
 - `kd env create <name> --url <url>`：创建环境
-- `kd env auth openapi -e <name>`：OpenAPI 认证（由脚本自动驱动）
+- `kd env auth openapi -e <name> --datacenter <id> --client-id <cid> --client-secret <secret> --username <user>`：OpenAPI 认证（原生参数，由 setup-env.mjs 脚本自动驱动，无需手敲）
 - `kd env set target-env <name>`：设置默认环境
 - `kd env delete <name>`：删除环境
 
@@ -175,7 +196,8 @@ AI **必须**先向用户收集以下认证信息，用户未提供时应**停�
 
 - Node.js（>= 18）
 - kd CLI（`npm install -g @kdcloudjs/cli`，工作流中会自动检测并安装）
-- expect 命令（macOS 自带，Linux 需安装 `expect` 包）
+
+> 新版 setup-env.mjs 已通过 `kd env auth openapi` 原生命令行参数完成认证，**不再依赖 `expect` 命令**，可在 macOS / Linux / Windows 上直接运行。
 
 ## 参考资源
 
